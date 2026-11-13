@@ -67,6 +67,53 @@ def as_user(role, username="customer"):
     }
 
 
+def test_manage_wisp_administrators(isolated):
+    from app.auth import create_token, verify_password
+    from app.models import AppUser, Role
+    from fastapi import HTTPException
+
+    client, engine = isolated
+    as_user("super_admin", "owner")
+    body = {"username": "operator", "display_name": "Operator", "password": "Fixture-password-123!"}
+    response = client.post("/api/admin/users", json=body)
+    assert response.status_code == 201
+    user_id = response.json()["id"]
+    path = f"/api/admin/users/{user_id}"
+    with Session(engine) as session:
+        user = session.get(AppUser, user_id)
+        token = create_token(user.username, user.role.value, user.display_name, user.password_hash)
+        assert current_identity(session, token)["sub"] == "operator"
+        session.add(AppUser(username="owner", display_name="Owner", role=Role.SUPER_ADMIN, password_hash="unused"))
+        session.commit()
+        owner_id = session.exec(select(AppUser).where(AppUser.username == "owner")).first().id
+    for role in ("wisp_admin", "client"):
+        as_user(role)
+        assert client.patch(path, json={"enabled": False}).status_code == 403
+        assert client.request("DELETE", path, json={"confirmation": "Delete"}).status_code == 403
+    as_user("super_admin", "owner")
+    assert client.patch(f"/api/admin/users/{owner_id}", json={"enabled": False}).status_code == 403
+    assert client.request("DELETE", f"/api/admin/users/{owner_id}", json={"confirmation": "Delete"}).status_code == 403
+    assert client.patch(path, json={"username": "owner"}).status_code == 409
+    assert client.patch(path, json={"username": "   "}).status_code == 422
+    assert client.patch(path, json={"enabled": None}).status_code == 422
+    assert client.patch(path, json={"password": "short"}).status_code == 422
+    assert client.patch(path, json={"password": "New-fixture-password-123!", "display_name": "Updated"}).status_code == 200
+    with Session(engine) as session:
+        user = session.get(AppUser, user_id)
+        assert verify_password("New-fixture-password-123!", user.password_hash)
+        with pytest.raises(HTTPException):
+            current_identity(session, token)
+        token = create_token(user.username, user.role.value, user.display_name, user.password_hash)
+    assert client.patch(path, json={"enabled": False}).json()["enabled"] is False
+    with Session(engine) as session:
+        with pytest.raises(HTTPException):
+            current_identity(session, token)
+    assert client.patch(path, json={"enabled": True, "username": "renamed"}).json()["username"] == "renamed"
+    assert client.request("DELETE", path, json={"confirmation": "delete"}).status_code == 400
+    assert client.request("DELETE", path, json={"confirmation": "Delete"}).status_code == 204
+    assert client.patch(path, json={"enabled": True}).status_code == 404
+
+
 def test_customer_cannot_mutate_or_access_admin_routes(isolated):
     client, _ = isolated
     as_user("client")

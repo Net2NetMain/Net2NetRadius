@@ -28,6 +28,8 @@ from .models import (
     AppUser,
     AppUserCreate,
     AppUserRead,
+    AppUserUpdate,
+    AppUserDelete,
     IpPool,
     IpPoolCreate,
     IpPoolRead,
@@ -179,7 +181,7 @@ async def lifespan(_: FastAPI):
         collector.join(timeout=10)
 
 
-app = FastAPI(title=settings.app_name, version="1.1.0", lifespan=lifespan)
+app = FastAPI(title=settings.app_name, version="1.1.1", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[settings.web_origin],
@@ -337,7 +339,8 @@ def login(data: dict, response: Response, session: SessionDep):
         identity = {"username": subscriber.username, "display_name": subscriber.display_name, "role": Role.CLIENT.value}
     response.set_cookie(
         COOKIE_NAME,
-        create_token(identity["username"], identity["role"], identity["display_name"]),
+        create_token(identity["username"], identity["role"], identity["display_name"],
+                     user.password_hash if identity["role"] != Role.CLIENT.value else None),
         httponly=True,
         samesite="strict",
         secure=settings.app_env != "development",
@@ -357,13 +360,15 @@ def me(identity: CurrentIdentity):
 
 @app.get("/api/admin/users", response_model=list[AppUserRead])
 def list_admin_users(session: SessionDep, _: SuperAdminIdentity):
-    """Only Super Admins can view or create WISP Administrator accounts."""
+    """Only Super Admins can manage WISP Administrator accounts."""
     return session.exec(select(AppUser).order_by(AppUser.display_name)).all()
 
 
 @app.post("/api/admin/users", response_model=AppUserRead, status_code=201)
 def create_wisp_admin(data: AppUserCreate, session: SessionDep, _: SuperAdminIdentity):
     username = data.username.strip()
+    if len(username) < 3 or len(data.display_name.strip()) < 2:
+        raise HTTPException(422, "Username or display name is too short")
     if session.exec(select(AppUser).where(AppUser.username == username)).first():
         raise HTTPException(409, "That portal username is already in use")
     user = AppUser(
@@ -376,6 +381,53 @@ def create_wisp_admin(data: AppUserCreate, session: SessionDep, _: SuperAdminIde
     session.commit()
     session.refresh(user)
     return user
+
+
+def managed_wisp_user(user_id: int, session: Session) -> AppUser:
+    user = session.get(AppUser, user_id)
+    if not user:
+        raise HTTPException(404, "Administrator not found")
+    if user.role != Role.WISP_ADMIN:
+        raise HTTPException(403, "Only WISP administrator accounts can be managed here")
+    return user
+
+
+@app.patch("/api/admin/users/{user_id}", response_model=AppUserRead)
+def update_wisp_admin(user_id: int, data: AppUserUpdate, session: SessionDep, _: SuperAdminIdentity):
+    user = managed_wisp_user(user_id, session)
+    changes = data.model_dump(exclude_unset=True)
+    if any(value is None for value in changes.values()):
+        raise HTTPException(422, "Fields cannot be null")
+    for field, minimum in (("username", 3), ("display_name", 2)):
+        if field in changes:
+            changes[field] = changes[field].strip()
+            if len(changes[field]) < minimum:
+                raise HTTPException(422, f"{field} is too short")
+    if "username" in changes:
+        duplicate = session.exec(select(AppUser).where(AppUser.username == changes["username"], AppUser.id != user_id)).first()
+        if duplicate:
+            raise HTTPException(409, "That portal username is already in use")
+    if "password" in changes:
+        user.password_hash = hash_password(changes.pop("password"))
+    for field, value in changes.items():
+        setattr(user, field, value)
+    session.add(user)
+    try:
+        session.commit()
+    except IntegrityError:
+        session.rollback()
+        raise HTTPException(409, "That portal username is already in use")
+    session.refresh(user)
+    return user
+
+
+@app.delete("/api/admin/users/{user_id}", status_code=204)
+def delete_wisp_admin(user_id: int, data: AppUserDelete, session: SessionDep, _: SuperAdminIdentity):
+    user = managed_wisp_user(user_id, session)
+    if data.confirmation != "Delete":
+        raise HTTPException(400, "Type Delete exactly to remove this administrator")
+    session.delete(user)
+    session.commit()
 
 
 @app.post("/api/auth/logout", status_code=204)

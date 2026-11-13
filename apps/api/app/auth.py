@@ -34,8 +34,10 @@ def verify_password(password: str, encoded: str) -> bool:
         return False
 
 
-def create_token(subject: str, role: str, display_name: str) -> str:
+def create_token(subject: str, role: str, display_name: str, password_hash: str | None = None) -> str:
     payload = {"sub": subject, "role": role, "name": display_name, "exp": int(time.time()) + SESSION_SECONDS}
+    if password_hash:
+        payload["credential"] = hashlib.sha256(password_hash.encode()).hexdigest()
     body = base64.urlsafe_b64encode(json.dumps(payload, separators=(",", ":")).encode()).decode().rstrip("=")
     signature = hmac.new(application_secret().encode(), body.encode(), hashlib.sha256).hexdigest()
     return f"{body}.{signature}"
@@ -64,7 +66,12 @@ def current_identity(session: SessionDep, net2net_session: str | None = Cookie(d
         allowed = user is not None and user.status != Status.DISABLED
     else:
         user = session.exec(select(AppUser).where(AppUser.username == identity["sub"])).first()
-        allowed = user is not None and user.enabled and user.role.value == identity["role"]
+        allowed = (
+            user is not None and user.enabled and user.role.value == identity["role"]
+            and hmac.compare_digest(identity.get("credential", ""), hashlib.sha256(user.password_hash.encode()).hexdigest())
+        )
+        if allowed:
+            identity["name"] = user.display_name
     if not allowed:
         raise HTTPException(401, "Account is disabled or no longer exists")
     return identity

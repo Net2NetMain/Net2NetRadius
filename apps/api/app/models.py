@@ -36,6 +36,17 @@ class AppUserCreate(SQLModel):
     password: str = Field(min_length=12, max_length=256)
 
 
+class AppUserUpdate(SQLModel):
+    username: str | None = Field(default=None, min_length=3, max_length=150)
+    display_name: str | None = Field(default=None, min_length=2, max_length=150)
+    password: str | None = Field(default=None, min_length=12, max_length=256)
+    enabled: bool | None = None
+
+
+class AppUserDelete(SQLModel):
+    confirmation: str
+
+
 class AppUserRead(SQLModel):
     id: int
     username: str

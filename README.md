@@ -12,6 +12,17 @@ The first working scaffold includes:
 - Windows + WSL2 bootstrap scripts (no Docker)
 - Explicit boundaries for UISP sync, MikroTik API, CoA and User Manager import work
 
+## WISP administrator management (1.1.1)
+
+Super Admins can manage WISP administrators in **Settings → WISP administrators**:
+edit their name or login username, set a new password (12 characters minimum),
+disable or re-enable access, and remove an account by typing `Delete`.
+Leave the password field blank when editing to keep the existing password.
+Password changes invalidate that administrator's sessions; disabling or deleting
+an account blocks access immediately. Super Admin accounts cannot be changed
+through these controls. The first sign-in after upgrading requires a fresh login.
+Existing network records and the `/data` mapping are retained.
+
 ## Native Android app
 
 The **WISP Radius** Android Studio project is in [ANDROID APP](ANDROID%20APP/README.md).
