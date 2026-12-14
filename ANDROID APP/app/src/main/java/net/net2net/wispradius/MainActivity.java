@@ -40,6 +40,8 @@ public class MainActivity extends Activity {
   private byte[] download;
   private String downloadName;
   private int generation;
+  private JSONObject speedResult;
+  private boolean schemaLoaded;
   private final Runnable poll =
       new Runnable() {
         @Override
@@ -333,6 +335,8 @@ public class MainActivity extends Activity {
                               api = candidate;
                               identity = who;
                               cache = new JSONObject();
+                              schemaLoaded = false;
+                              speedResult = null;
                               section = "Overview";
                               saved = new JSONObject();
                               put(saved, "server", address);
@@ -448,6 +452,7 @@ public class MainActivity extends Activity {
                   saved.remove("identity");
                   saved.remove("cache");
                   cache = new JSONObject();
+                  speedResult = null;
                   vault.save(saved);
                   identity = null;
                   loginScreen("");
@@ -554,6 +559,8 @@ public class MainActivity extends Activity {
                     saved.remove("identity");
                     vault.save(saved);
                     loginScreen("Please sign in again");
+                  } else if (problem instanceof Api.Failure) {
+                    toast(message(problem));
                   } else {
                     offline = true;
                     if (identity != null) {
@@ -608,7 +615,8 @@ public class MainActivity extends Activity {
                   update.put("admins", api.call("GET", "/api/admin/users", null));
                 }
               }
-              if (!cache.has("schema")) update.put("schema", api.object("/openapi.json"));
+              if (!cache.has("schema") || !schemaLoaded)
+                update.put("schema", api.object("/openapi.json"));
             }
           } catch (Api.Failure e) {
             if (e.status == 401) authenticated = false;
@@ -619,6 +627,7 @@ public class MainActivity extends Activity {
         },
         value -> {
           JSONObject update = (JSONObject) value;
+          if (update.has("schema")) schemaLoaded = true;
           for (Iterator<String> keys = update.keys(); keys.hasNext(); ) {
             String key = keys.next();
             cache.put(key, update.get(key));
@@ -775,6 +784,41 @@ public class MainActivity extends Activity {
                 muted));
       }
       speeds.addView(text("Automatically refreshes every 15 seconds while open.", 12, muted));
+      LinearLayout test = card("Connection speed test");
+      test.addView(
+          text(
+              "Measures this phone’s connection to your WISP server. Use your PPPoE Wi-Fi"
+                  + " connection. Downloads 10 MB and uploads 5 MB.",
+              14,
+              muted));
+      test.addView(
+          button(
+              "Run speed test",
+              () ->
+                  confirm(
+                      "Run speed test?",
+                      "This uses about 15 MB of data on your current connection.",
+                      null,
+                      this::runSpeedTest)));
+      if (speedResult != null) {
+        metric(
+            test,
+            "Download",
+            String.format(Locale.ENGLISH, "%.2f Mbps", speedResult.optDouble("download_mbps")));
+        metric(
+            test,
+            "Upload",
+            String.format(Locale.ENGLISH, "%.2f Mbps", speedResult.optDouble("upload_mbps")));
+        test.addView(
+            text(
+                String.format(
+                    Locale.ENGLISH,
+                    "Latency %.1f ms · Jitter %.1f ms",
+                    speedResult.optDouble("latency_ms"),
+                    speedResult.optDouble("jitter_ms")),
+                14,
+                muted));
+      }
     } else if (section.equals("Usage")) {
       JSONObject usage = object("usage");
       LinearLayout totals = card("Recorded usage");
@@ -1189,6 +1233,14 @@ public class MainActivity extends Activity {
                               path + "/" + row.optInt("id"),
                               json("confirmation", "Delete")))));
     }
+    if (current.equals("Speed tests")) {
+      box.addView(text("Raw diagnostics", 16, ink));
+      try {
+        box.addView(text(new JSONObject(row.optString("raw_data", "{}")).toString(2), 13, muted));
+      } catch (JSONException ignored) {
+        box.addView(text(row.optString("raw_data", "Unavailable"), 13, muted));
+      }
+    }
     if (current.equals("Packages"))
       box.addView(
           button(
@@ -1296,6 +1348,10 @@ public class MainActivity extends Activity {
                         typed.setError("Type " + required + " exactly");
                         return;
                       }
+                      if (busy) {
+                        toast("Please wait for the current request, then confirm again");
+                        return;
+                      }
                       dialog.dismiss();
                       action.run();
                     }));
@@ -1352,6 +1408,15 @@ public class MainActivity extends Activity {
           case "PlatformConfiguration" -> "/api/system/configuration";
           default -> pathForSection(type);
         };
+    if (type.equals("Admins") && existing != null) {
+      JSONObject editable = new JSONObject();
+      JSONObject properties = definition.optJSONObject("properties");
+      for (Iterator<String> keys = properties.keys(); keys.hasNext(); ) {
+        String key = keys.next();
+        if (!key.equals("enabled")) put(editable, key, properties.opt(key));
+      }
+      definition = json("properties", editable);
+    }
     editorForm(
         (existing == null ? "Add " : "Edit ") + type,
         definition,
@@ -1471,12 +1536,17 @@ public class MainActivity extends Activity {
       values.put(
           key,
           () -> {
-            String value = edit.getText().toString().trim();
+            String value = secret ? edit.getText().toString() : edit.getText().toString().trim();
             if (value.isEmpty()) {
               if (must.contains(key))
                 throw new IllegalArgumentException(pretty(key) + " is required");
               return null;
             }
+            int minimum = field.optInt("minLength", 0),
+                maximum = field.optInt("maxLength", Integer.MAX_VALUE);
+            if (value.length() < minimum || value.length() > maximum)
+              throw new IllegalArgumentException(
+                  pretty(key) + " must contain " + minimum + " to " + maximum + " characters");
             return fieldType.equals("integer")
                 ? Integer.valueOf(value)
                 : fieldType.equals("number") ? Double.valueOf(value) : value;
@@ -1500,6 +1570,10 @@ public class MainActivity extends Activity {
                 .setOnClickListener(
                     v -> {
                       try {
+                        if (busy) {
+                          toast("Please wait for the current request, then save again");
+                          return;
+                        }
                         JSONObject body = new JSONObject();
                         for (String key : values.keySet()) {
                           Object value = values.get(key).value();
@@ -1541,7 +1615,20 @@ public class MainActivity extends Activity {
               mutate("PUT", "/api/branding", body);
             }));
     branding.addView(button("Choose WISP logo", () -> chooseFile(102, "image/*")));
-    branding.addView(button("Test UISP connection", () -> mutate("GET", "/api/uisp/status", null)));
+    branding.addView(
+        button(
+            "Test UISP connection",
+            () ->
+                execute(
+                    () -> api.object("/api/uisp/status"),
+                    value -> {
+                      JSONObject result = (JSONObject) value;
+                      confirm(
+                          result.optBoolean("connected") ? "UISP connected" : "UISP not connected",
+                          result.optString("detail", "Connection check completed"),
+                          null,
+                          () -> {});
+                    })));
     if (!superAdmin()) return;
     LinearLayout config = card("Local platform settings");
     JSONObject current = object("configuration");
@@ -1551,10 +1638,32 @@ public class MainActivity extends Activity {
     }
     config.addView(button("Edit platform secrets", () -> form("PlatformConfiguration", null)));
     LinearLayout admins = card("Administrators");
+    admins.addView(
+        text(
+            "Tap a WISP administrator to edit their details, set a password or manage access.",
+            14,
+            muted));
     JSONArray users = array("admins");
     for (int i = 0; i < users.length(); i++) {
       JSONObject u = users.optJSONObject(i);
-      admins.addView(text(u.optString("username") + " • " + pretty(u.optString("role")), 15, ink));
+      if (u.optString("role").equals("wisp_admin"))
+        admins.addView(
+            button(
+                u.optString("display_name")
+                    + " · "
+                    + u.optString("username")
+                    + " · "
+                    + (u.optBoolean("enabled") ? "Enabled" : "Disabled"),
+                () -> administratorDetails(u)));
+      else
+        admins.addView(
+            text(
+                u.optString("display_name")
+                    + " · "
+                    + u.optString("username")
+                    + " · Super Admin (protected)",
+                14,
+                muted));
     }
     admins.addView(button("Add WISP administrator", () -> form("Admins", null)));
     LinearLayout backups = card("Backup and restore");
@@ -1575,6 +1684,116 @@ public class MainActivity extends Activity {
     backups.addView(button("Restore database backup", () -> chooseFile(103, "*/*")));
     LinearLayout imports = card("MikroTik User Manager import");
     imports.addView(button("Choose RouterOS export", () -> chooseFile(104, "*/*")));
+  }
+
+  private void administratorDetails(JSONObject user) {
+    if (!superAdmin() || !user.optString("role").equals("wisp_admin")) return;
+    LinearLayout box = column();
+    box.setPadding(dp(20), dp(8), dp(20), dp(12));
+    AlertDialog details =
+        new AlertDialog.Builder(this)
+            .setTitle(user.optString("display_name"))
+            .setView(box)
+            .setNegativeButton("Close", null)
+            .create();
+    box.addView(
+        text(
+            user.optString("username")
+                + " · "
+                + (user.optBoolean("enabled") ? "Enabled" : "Disabled"),
+            15,
+            muted));
+    box.addView(
+        button(
+            "Edit / set password",
+            () -> {
+              details.dismiss();
+              form("Admins", user);
+            }));
+    boolean enabled = user.optBoolean("enabled");
+    String endpoint = "/api/admin/users/" + user.optInt("id");
+    box.addView(
+        button(
+            enabled ? "Disable administrator" : "Enable administrator",
+            () -> {
+              details.dismiss();
+              confirm(
+                  enabled ? "Disable administrator?" : "Enable administrator?",
+                  user.optString("username")
+                      + (enabled
+                          ? " will lose access immediately."
+                          : " will be able to sign in again."),
+                  null,
+                  () -> mutate("PATCH", endpoint, json("enabled", !enabled)));
+            }));
+    box.addView(
+        button(
+            "Delete administrator",
+            () -> {
+              details.dismiss();
+              confirm(
+                  "Delete administrator?",
+                  "Permanently remove portal access for " + user.optString("username") + ".",
+                  "Delete",
+                  () -> mutate("DELETE", endpoint, json("confirmation", "Delete")));
+            }));
+    editor = details;
+    details.setOnDismissListener(
+        d -> {
+          if (editor == details) editor = null;
+        });
+    details.show();
+    polishDialog(details);
+  }
+
+  private void runSpeedTest() {
+    if (offline) {
+      toast("Connect to the server first");
+      return;
+    }
+    execute(
+        () -> {
+          api.object("/api/auth/me");
+          double sum = 0, minimum = Double.MAX_VALUE, maximum = 0;
+          for (int i = 0; i < 5; i++) {
+            long start = System.nanoTime();
+            api.raw("GET", "/api/speed-test/ping?t=" + System.nanoTime(), null, "", false);
+            double elapsed = (System.nanoTime() - start) / 1_000_000.0;
+            sum += elapsed;
+            minimum = Math.min(minimum, elapsed);
+            maximum = Math.max(maximum, elapsed);
+          }
+          long start = System.nanoTime();
+          byte[] received =
+              api.raw(
+                  "GET",
+                  "/api/speed-test/download?bytes_count=10000000&t=" + System.nanoTime(),
+                  null,
+                  "",
+                  false);
+          double down = received.length * 8.0 / Math.max(1, System.nanoTime() - start) * 1000;
+          byte[] payload = new byte[5_000_000];
+          new java.security.SecureRandom().nextBytes(payload);
+          start = System.nanoTime();
+          api.raw("POST", "/api/speed-test/upload", payload, "application/octet-stream", false);
+          double up = payload.length * 8.0 / Math.max(1, System.nanoTime() - start) * 1000;
+          JSONObject result = json("download_mbps", down);
+          put(result, "upload_mbps", up);
+          put(result, "latency_ms", sum / 5);
+          put(result, "jitter_ms", maximum - minimum);
+          put(result, "operating_system", "Android " + Build.VERSION.RELEASE);
+          put(result, "device", Build.MANUFACTURER + " " + Build.MODEL);
+          put(result, "user_agent", "WISP Radius Android");
+          put(result, "tested_to", api.base);
+          api.call("POST", "/api/speed-tests", result);
+          return result;
+        },
+        result -> {
+          speedResult = (JSONObject) result;
+          render();
+          toast("Speed test saved");
+        });
+    if (busy) status.setText("Running speed test…");
   }
 
   private void chooseFile(int request, String type) {

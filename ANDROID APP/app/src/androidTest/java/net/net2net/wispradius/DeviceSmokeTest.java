@@ -61,13 +61,24 @@ public class DeviceSmokeTest extends Instrumentation {
     return (AlertDialog) field.get(activity);
   }
 
+  private void ready() throws Exception {
+    java.lang.reflect.Field busy = MainActivity.class.getDeclaredField("busy");
+    busy.setAccessible(true);
+    long until = System.currentTimeMillis() + 60000;
+    while (busy.getBoolean(activity) && System.currentTimeMillis() < until) Thread.sleep(100);
+    if (busy.getBoolean(activity)) throw new AssertionError("Request did not finish");
+    waitForIdleSync();
+  }
+
   private void confirm() throws Exception {
+    ready();
     AlertDialog dialog = dialog();
     runOnMainSync(() -> dialog.getButton(-1).performClick());
     waitForIdleSync();
   }
 
-  private void click(String label) {
+  private void click(String label) throws Exception {
+    ready();
     runOnMainSync(
         () -> {
           for (View view : all(activity.getWindow().getDecorView()))
@@ -80,7 +91,8 @@ public class DeviceSmokeTest extends Instrumentation {
     waitForIdleSync();
   }
 
-  private void openRecord(String title) {
+  private void openRecord(String title) throws Exception {
+    ready();
     runOnMainSync(
         () -> {
           for (View view : all(activity.getWindow().getDecorView())) {
@@ -113,7 +125,9 @@ public class DeviceSmokeTest extends Instrumentation {
   }
 
   private void await(String text) throws Exception {
-    long until = System.currentTimeMillis() + 30000;
+    long until =
+        System.currentTimeMillis()
+            + (arguments.getString("mode", "").equals("live-session") ? 90000 : 30000);
     while (System.currentTimeMillis() < until) {
       final boolean[] found = {false};
       runOnMainSync(
@@ -147,9 +161,103 @@ public class DeviceSmokeTest extends Instrumentation {
     await("Updated ");
   }
 
+  private void clickDialog(String label) throws Exception {
+    AlertDialog current = dialog();
+    runOnMainSync(
+        () -> {
+          for (View view : all(current.getWindow().getDecorView()))
+            if (view instanceof Button && ((Button) view).getText().toString().equals(label)) {
+              view.performClick();
+              return;
+            }
+          throw new AssertionError("Missing dialog button " + label);
+        });
+    waitForIdleSync();
+  }
+
+  private void fillDialog(String... values) throws Exception {
+    AlertDialog current = dialog();
+    runOnMainSync(
+        () -> {
+          int i = 0;
+          for (View view : all(current.getWindow().getDecorView()))
+            if (view instanceof EditText && i < values.length)
+              ((EditText) view).setText(values[i++]);
+        });
+  }
+
+  private void openAdministrator(String username) throws Exception {
+    ready();
+    runOnMainSync(
+        () -> {
+          for (View view : all(activity.getWindow().getDecorView()))
+            if (view instanceof Button
+                && ((Button) view).getText().toString().contains(" · " + username + " · ")) {
+              view.performClick();
+              return;
+            }
+          throw new AssertionError("Missing administrator " + username);
+        });
+    waitForIdleSync();
+  }
+
+  private void liveSession() throws Exception {
+    Api client = new Api(arguments.getString("server"));
+    java.lang.reflect.Field cookie = Api.class.getDeclaredField("cookie");
+    cookie.setAccessible(true);
+    cookie.set(client, "net2net_session=" + arguments.getString("token"));
+    JSONObject who = client.object("/api/auth/me");
+    runOnMainSync(
+        () -> {
+          try {
+            for (String name : new String[] {"api", "identity", "authenticated"}) {
+              java.lang.reflect.Field field = MainActivity.class.getDeclaredField(name);
+              field.setAccessible(true);
+              field.set(
+                  activity, name.equals("api") ? client : name.equals("identity") ? who : true);
+            }
+            for (String name : new String[] {"shell", "render", "refresh"}) {
+              java.lang.reflect.Method method = MainActivity.class.getDeclaredMethod(name);
+              method.setAccessible(true);
+              method.invoke(activity);
+            }
+          } catch (Exception e) {
+            throw new RuntimeException(e);
+          }
+        });
+    await("Updated ");
+    String[] screens =
+        who.optString("role").equals("client")
+            ? new String[] {"Usage", "History", "Overview"}
+            : new String[] {
+              "Subscribers",
+              "Packages",
+              "Routers",
+              "IP pools",
+              "Live",
+              "Sessions",
+              "Speed tests",
+              "Settings",
+              "Overview"
+            };
+    for (String screen : screens) {
+      click(screen);
+      await("Updated ");
+    }
+    if (who.optString("role").equals("client")) {
+      try {
+        client.object("/api/admin/users");
+        throw new AssertionError("Customer accessed administrators");
+      } catch (Api.Failure expected) {
+        if (expected.status != 403) throw expected;
+      }
+    }
+  }
+
   @Override
   public void onStart() {
     Bundle result = new Bundle();
+    int outcome = Activity.RESULT_CANCELED;
     Vault vault = new Vault(getTargetContext());
     JSONObject original = vault.load();
     try {
@@ -162,6 +270,14 @@ public class DeviceSmokeTest extends Instrumentation {
               new Intent(getTargetContext(), MainActivity.class)
                   .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
       await("Sign in to your WISP");
+      if (arguments.getString("mode", "").equals("live-session")) {
+        liveSession();
+        result.putString(
+            "stream",
+            "PASS: current Docker HTTPS native screens and role permissions (read-only)\n");
+        outcome = Activity.RESULT_OK;
+        return;
+      }
       if (arguments.getString("mode", "").equals("read-only")) {
         login(arguments.getString("username"), arguments.getString("password"));
         click("Subscribers");
@@ -179,12 +295,22 @@ public class DeviceSmokeTest extends Instrumentation {
         keepLogin = arguments.getString("keepLogin", "false").equals("true");
         result.putString(
             "stream", "PASS: HTTPS native administrator login and read-only production screens\n");
-        finish(Activity.RESULT_OK, result);
+        outcome = Activity.RESULT_OK;
         return;
       }
       login("phone-customer", "Phone-test-2026!");
       await("phone-customer");
       capture("customer");
+      click("Run speed test");
+      confirm();
+      await("Download");
+      long untilSpeed = System.currentTimeMillis() + 45000;
+      java.lang.reflect.Field speed = MainActivity.class.getDeclaredField("speedResult");
+      speed.setAccessible(true);
+      while (speed.get(activity) == null && System.currentTimeMillis() < untilSpeed)
+        Thread.sleep(200);
+      if (speed.get(activity) == null)
+        throw new AssertionError("Native speed test did not save a result");
       click("Usage");
       await("Recorded usage");
       click("History");
@@ -280,6 +406,49 @@ public class DeviceSmokeTest extends Instrumentation {
       }
       click("Settings");
       await("Updated ");
+      click("Add WISP administrator");
+      fillDialog("phone-operator", "Phone Operator", "Phone-admin-2026!");
+      confirm();
+      await(" · phone-operator · Enabled");
+      openAdministrator("phone-operator");
+      clickDialog("Edit / set password");
+      fillDialog("phone-operator", "Updated Operator", "New-admin-2026!");
+      confirm();
+      await("Updated Operator");
+      Api operator = new Api(arguments.getString("server", "http://127.0.0.1:18080"));
+      operator.login("phone-operator", "New-admin-2026!");
+      openAdministrator("phone-operator");
+      clickDialog("Disable administrator");
+      confirm();
+      await(" · phone-operator · Disabled");
+      try {
+        operator.object("/api/auth/me");
+        throw new AssertionError("Disabled administrator retained access");
+      } catch (Api.Failure expected) {
+        if (expected.status != 401) throw expected;
+      }
+      openAdministrator("phone-operator");
+      clickDialog("Enable administrator");
+      confirm();
+      await(" · phone-operator · Enabled");
+      operator.login("phone-operator", "New-admin-2026!");
+      openAdministrator("phone-operator");
+      clickDialog("Delete administrator");
+      fillDialog("delete");
+      confirm();
+      if (!dialog().isShowing())
+        throw new AssertionError("Lowercase administrator delete accepted");
+      fillDialog("Delete");
+      confirm();
+      Thread.sleep(1500);
+      waitForIdleSync();
+      java.lang.reflect.Field adminApi = MainActivity.class.getDeclaredField("api");
+      adminApi.setAccessible(true);
+      org.json.JSONArray remaining =
+          (org.json.JSONArray) ((Api) adminApi.get(activity)).call("GET", "/api/admin/users", null);
+      for (int i = 0; i < remaining.length(); i++)
+        if (remaining.getJSONObject(i).optString("username").equals("phone-operator"))
+          throw new AssertionError("Administrator not deleted");
       click("Edit platform secrets");
       if (dialog() == null) throw new AssertionError("Platform settings form missing");
       runOnMainSync(
@@ -294,15 +463,17 @@ public class DeviceSmokeTest extends Instrumentation {
           "stream",
           "PASS: compact list/detail/back navigation across all admin sections; customer"
               + " statistics/history, saved login, Keystore encryption; admin"
-              + " create/disable/enable/delete, exact Delete confirmation, platform settings"
-              + " form\n");
-      finish(Activity.RESULT_OK, result);
+              + " create/disable/enable/delete, exact Delete confirmation, platform settings form;"
+              + " native customer speed test; administrator"
+              + " create/password/disable/enable/delete\n");
+      outcome = Activity.RESULT_OK;
     } catch (Throwable e) {
       result.putString("stream", "FAIL: " + e);
-      finish(Activity.RESULT_CANCELED, result);
+      outcome = Activity.RESULT_CANCELED;
     } finally {
       if (activity != null) runOnMainSync(() -> activity.finish());
       if (!keepLogin) vault.save(original);
+      finish(outcome, result);
     }
   }
 }

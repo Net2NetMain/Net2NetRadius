@@ -3,6 +3,26 @@
 Native Android application for the Net2NetRadius appliance. Uses Android views and
 controls, not a WebView. Supports Android 8.0 and later. The theme follows the phone.
 
+## Version 1.1.0
+
+Updated for Docker/API 1.1.1. Super Admins can tap a WISP administrator in
+Settings to edit their name and username, set a new password, disable/enable
+access, or delete with exact `Delete` confirmation. Super Admin accounts remain
+protected. Blank passwords keep the existing password.
+
+Customers can run a native speed test from Overview over their PPPoE connection
+(about 15 MB per run); results are saved on the server. Admin speed-test details
+include raw diagnostics. UISP checks show the connection result. The app reloads
+the server form schema on each launch and keeps confirmations open during an
+in-flight request. Server validation errors no longer mark the connection offline.
+
+Validation on 14 December 2026: release signing verification, Android unit tests
+and release lint passed. Disposable Docker account tests passed on Android 14
+emulation, including customer speed tests and administrator password/access/delete
+controls. Read-only native HTTPS checks passed against Docker/API 1.1.1 for
+Super Admin, WISP Administrator and customer roles on both the emulator and a
+connected physical phone. No live customer records were changed by these checks.
+
 ## Open and run in Android Studio
 
 Open this **ANDROID APP** directory as a project. Select the connected phone and run
@@ -40,7 +60,7 @@ failure displays the last cached data and its update time. Screens refresh every
 15 seconds while the app is foregrounded; forms are not overwritten by refresh.
 
 Admins use the same role permissions as the website. Native forms cover subscribers,
-packages, routers, pools, branding, UISP checks, admin account creation, local settings,
+packages, routers, pools, branding, UISP checks, administrator account management, local settings,
 backups/download/restore, and User Manager imports. Reconnect and disable require a
 confirmation. Subscriber deletion requires exactly `Delete`, checked by both app and
 server. Restore separately requires `RESTORE`. Files use Android's document picker.
