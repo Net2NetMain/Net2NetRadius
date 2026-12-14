@@ -26,6 +26,9 @@ def create_db() -> None:
             columns = {row[1] for row in connection.exec_driver_sql("PRAGMA table_info(router)")}
             if "radius_source_address" not in columns:
                 connection.exec_driver_sql("ALTER TABLE router ADD COLUMN radius_source_address VARCHAR(45)")
+            subscriber_columns = {row[1] for row in connection.exec_driver_sql("PRAGMA table_info(subscriber)")}
+            if "system_suspended" not in subscriber_columns:
+                connection.exec_driver_sql("ALTER TABLE subscriber ADD COLUMN system_suspended BOOLEAN NOT NULL DEFAULT 0")
 
 
 def get_session():

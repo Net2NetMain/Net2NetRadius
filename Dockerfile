@@ -15,9 +15,10 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 WORKDIR /app
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends freeradius freeradius-utils && rm -rf /var/lib/apt/lists/*
 COPY apps/api/pyproject.toml ./
+RUN python -c "import subprocess,tomllib; subprocess.check_call(['pip','install','--no-cache-dir',*tomllib.load(open('pyproject.toml','rb'))['project']['dependencies']])"
 COPY apps/api/app ./app
 COPY apps/api/radius ./radius
-RUN pip install --no-cache-dir .
+RUN pip install --no-cache-dir --no-deps .
 COPY --from=web-build /build/apps/web/dist ./web_dist
 COPY docker/entrypoint.sh /usr/local/bin/net2net-entrypoint
 RUN chmod 755 /usr/local/bin/net2net-entrypoint && mkdir -p /data

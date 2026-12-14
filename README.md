@@ -23,6 +23,26 @@ an account blocks access immediately. Super Admin accounts cannot be changed
 through these controls. The first sign-in after upgrading requires a fresh login.
 Existing network records and the `/data` mapping are retained.
 
+## UISP invoices and system suspension (1.2.0)
+
+Connect **Settings → Local platform secrets** to the UISP **CRM API** base URL
+(for example `https://your-crm.example/crm/api/v1.0`) and a dedicated read-only app
+key. The key is encrypted in the appliance database and is never sent to customers.
+Use **UISP links** to find and confirm the correct CRM customer for each PPPoE
+account. Customers can then see their own issued invoices, amounts due and PDFs
+on the website and in Android 1.2.0. Invoice ownership is checked again for every
+PDF request; drafts and void invoices are not published in the customer view.
+
+**Suspend in system** records a separate Net2Net marker. It leaves PPPoE status,
+speed and active sessions unchanged, and the customer can still access invoices.
+PPPoE suspension remains a separate manual action. There is no automatic
+billing-to-PPPoE suspension job. Billing link edits do not reconnect PPPoE.
+The upgrade adds this marker with a default of off for existing accounts.
+
+When an appliance cannot reach its own public CRM address, configure a suitable
+internal DNS/hostname mapping while preserving the HTTPS hostname and certificate
+validation. Keep that mapping in the Unraid container template for future updates.
+
 ## Native Android app
 
 The **WISP Radius** Android Studio project is in [ANDROID APP](ANDROID%20APP/README.md).

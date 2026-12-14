@@ -248,3 +248,122 @@ def test_disabled_or_deleted_customer_loses_existing_session(isolated):
         session.commit()
         with pytest.raises(HTTPException):
             current_identity(session, token)
+
+
+
+def test_billing_is_scoped_and_pdf_ownership_is_checked(isolated, monkeypatch):
+    from app import billing
+    client, engine = isolated
+    customer = {"id": 135, "companyName": "Fixture Customer", "currencyCode": "ZAR", "accountOutstanding": 25, "bankAccounts": ["PRIVATE"]}
+    own = {"id": 7001, "clientId": 135, "number": "TEST-001", "status": 1, "total": 100, "amountToPay": 25, "currencyCode": "ZAR", "adminNotes": "PRIVATE"}
+    calls = []
+    def crm(path, parameters=None, pdf=False):
+        calls.append(path)
+        if path == "/clients/135": return customer
+        if path == "/invoices":
+            assert parameters["clientId"] == 135
+            return [own, {**own, "id": 7002, "status": 0}, {**own, "id": 7003, "status": 4}]
+        if path == "/invoices/7001": return own
+        if path == "/invoices/7001/pdf": return b"%PDF-1.4 fixture"
+        if path == "/invoices/9999": return {**own, "id": 9999, "clientId": 136}
+        if path == "/invoices/7008": return own
+        raise AssertionError(path)
+    monkeypatch.setattr(billing, "crm_get", crm)
+    with Session(engine) as session:
+        user = session.get(Subscriber, 1)
+        user.uisp_client_id = "135"; user.uisp_link_confirmed = True; user.system_suspended = True
+        session.add(user); session.commit()
+    as_user("client")
+    response = client.get("/api/client/invoices?clientId=136")
+    assert response.status_code == 200
+    data = response.json()
+    assert response.headers["Cache-Control"] == "private, no-store"
+    assert data["system_suspended"] is True
+    assert data["customer"]["id"] == 135
+    assert [row["id"] for row in data["invoices"]] == [7001]
+    assert "PRIVATE" not in response.text
+    assert client.get("/api/client/invoices/7001/pdf").content.startswith(b"%PDF-")
+    assert client.get("/api/client/invoices/9999/pdf").status_code == 404
+    assert "/invoices/9999/pdf" not in calls
+    assert client.get("/api/client/invoices/7008/pdf").status_code == 404
+    assert "/invoices/7008/pdf" not in calls
+    assert client.get("/api/subscribers/1/invoices").status_code == 403
+    assert client.get("/api/uisp/clients").status_code == 403
+    assert client.put("/api/subscribers/1/uisp-link", json={"client_id": 136}).status_code == 403
+    assert client.patch("/api/subscribers/1/system-suspension", json={"suspended": False}).status_code == 403
+
+
+def test_system_suspension_and_linking_never_apply_pppoe_policy(isolated, monkeypatch):
+    from app import billing
+    client, engine = isolated
+    def forbidden(*args, **kwargs):
+        raise AssertionError("Metadata-only change must not touch PPPoE or RADIUS")
+    monkeypatch.setattr(main, "apply_pppoe_change", forbidden)
+    monkeypatch.setattr(main, "refresh_radius_policy", forbidden)
+    monkeypatch.setattr(main, "sync_freeradius", forbidden)
+    monkeypatch.setattr(billing, "crm_get", lambda path, **kw: {"id": int(path.rsplit("/",1)[1]), "companyName": "Fixture"})
+    as_user("wisp_admin")
+    response = client.put("/api/subscribers/1/uisp-link", json={"client_id": 135})
+    assert response.status_code == 200
+    assert response.json()["uisp_link_confirmed"] is True
+    assert response.json()["status"] == "active"
+    response = client.patch("/api/subscribers/1/system-suspension", json={"suspended": True})
+    assert response.status_code == 200
+    assert response.json()["system_suspended"] is True
+    assert response.json()["status"] == "active"
+    assert response.json()["framed_ip_address"] == "10.0.0.1"
+    # Legacy app metadata edits must also stop reconnecting subscribers.
+    monkeypatch.setattr(main, "verified_client", billing.verified_client)
+    assert client.patch("/api/subscribers/1", json={"uisp_client_id": "136", "uisp_link_confirmed": True}).status_code == 200
+    assert client.patch("/api/subscribers/1/system-suspension", json={"suspended": False}).json()["status"] == "active"
+    assert client.put("/api/subscribers/1/uisp-link", json={"client_id": None}).json()["uisp_link_confirmed"] is False
+    as_user("client")
+    assert client.get("/api/client/invoices").json()["linked"] is False
+
+
+def test_billing_rejects_cross_customer_upstream_results(isolated, monkeypatch):
+    from app import billing
+    client, engine = isolated
+    with Session(engine) as session:
+        user = session.get(Subscriber, 1); user.uisp_client_id = "135"; user.uisp_link_confirmed = True
+        session.add(user); session.commit()
+    monkeypatch.setattr(billing, "crm_get", lambda path, parameters=None, **kw: {"id": 135} if path.startswith("/clients/") else [{"id": 1, "clientId": 136}])
+    as_user("client")
+    assert client.get("/api/client/invoices").status_code == 502
+
+
+def test_system_suspension_keeps_customer_authentication(isolated):
+    from app.auth import create_token
+    client, engine = isolated
+    with Session(engine) as session:
+        user = session.get(Subscriber, 1); user.system_suspended = True
+        session.add(user); session.commit()
+        token = create_token(user.username, "client", user.display_name)
+        assert current_identity(session, token)["sub"] == "customer"
+
+
+
+def test_system_suspension_migration_preserves_existing_accounts(isolated, monkeypatch):
+    from app import database
+    _, engine = isolated
+    with engine.begin() as connection:
+        connection.exec_driver_sql("ALTER TABLE subscriber DROP COLUMN system_suspended")
+    monkeypatch.setattr(database, "engine", engine)
+    database.create_db()
+    database.create_db()
+    with Session(engine) as session:
+        user = session.get(Subscriber, 1)
+        assert user.username == "customer"
+        assert user.status.value == "active"
+        assert user.framed_ip_address == "10.0.0.1"
+        assert user.password_ciphertext == "unused"
+        assert user.system_suspended is False
+
+
+
+def test_dashboard_uses_saved_crm_configuration(isolated, monkeypatch):
+    client, _ = isolated
+    as_user("super_admin")
+    monkeypatch.setattr(main, "uisp_base_url", lambda: "https://crm.example/crm/api/v1.0")
+    monkeypatch.setattr(main, "uisp_api_token", lambda: "fixture-read-key")
+    assert client.get("/api/dashboard").json()["services"]["uisp"] == "configured"

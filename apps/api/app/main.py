@@ -64,9 +64,10 @@ from .routeros import (
 )
 from .security import decrypt_secret, encrypt_secret
 from .uisp import test_connection as test_uisp_connection
-from .platform_config import ensure_platform_configuration
+from .platform_config import ensure_platform_configuration, uisp_base_url, uisp_api_token
 from .accounting import collect
 from .mobile import routes as mobile_routes
+from .billing import routes as billing_routes, verified_client
 
 settings = get_settings()
 logger = logging.getLogger(__name__)
@@ -181,7 +182,7 @@ async def lifespan(_: FastAPI):
         collector.join(timeout=10)
 
 
-app = FastAPI(title=settings.app_name, version="1.1.1", lifespan=lifespan)
+app = FastAPI(title=settings.app_name, version="1.2.0", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[settings.web_origin],
@@ -673,7 +674,12 @@ def update_subscriber(subscriber_id: int, data: SubscriberUpdate, session: Sessi
     if not subscriber:
         raise HTTPException(404, "Subscriber not found")
     old_username = subscriber.username
+    old_network = (subscriber.username, subscriber.package_id, subscriber.framed_ip_address, subscriber.status)
     values = data.model_dump(exclude_unset=True)
+    if "uisp_client_id" in values and values["uisp_client_id"] != subscriber.uisp_client_id:
+        if values["uisp_client_id"]:
+            verified_client(values["uisp_client_id"])
+        values["uisp_link_confirmed"] = bool(values["uisp_client_id"])
     password, pool_id = values.pop("password", None), values.pop("pool_id", None)
     if password:
         subscriber.password_ciphertext = encrypt_secret(password)
@@ -690,8 +696,9 @@ def update_subscriber(subscriber_id: int, data: SubscriberUpdate, session: Sessi
     for key, value in values.items():
         setattr(subscriber, key, value)
     subscriber = commit(session, subscriber)
-    refresh_radius_policy()
-    apply_pppoe_change(session, old_username)
+    if password or old_network != (subscriber.username, subscriber.package_id, subscriber.framed_ip_address, subscriber.status):
+        refresh_radius_policy()
+        apply_pppoe_change(session, old_username)
     return subscriber
 
 
@@ -879,7 +886,7 @@ def dashboard(session: SessionDep, _: AdminIdentity):
             "api": "healthy",
             "database": "healthy",
             "radius": "healthy" if not live_errors else "attention",
-            "uisp": "not_configured",
+            "uisp": "configured" if uisp_base_url() and uisp_api_token() else "not_configured",
         },
         "attention": [
             *([{"type": "uisp", "message": f"{sum(not s.uisp_link_confirmed for s in subscribers)} subscribers need a UISP link"}] if any(not s.uisp_link_confirmed for s in subscribers) else []),
@@ -1040,6 +1047,7 @@ def branding_logo():
 
 
 app.include_router(mobile_routes(current_identity, require_admin, require_superadmin, settings, refresh_radius_policy, apply_pppoe_change))
+app.include_router(billing_routes(current_identity, require_admin))
 
 web_dist = Path("web_dist")
 if web_dist.exists():

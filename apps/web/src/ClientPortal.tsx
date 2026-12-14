@@ -1,6 +1,7 @@
 import { LogOut } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import Brand from './Brand'
+import Invoices from './Invoices'
 
 type Identity={username:string;display_name:string;role:string}
 
@@ -33,6 +34,7 @@ export default function CustomerPortal({identity,onLogout}:{identity:Identity;on
       <section className="client-panel"><h2>Account information</h2><dl><div><dt>PPPoE username</dt><dd>{data.subscriber.username}</dd></div><div><dt>Assigned IP</dt><dd>{data.subscriber.framed_ip_address}</dd></div><div><dt>Service site</dt><dd>{data.subscriber.site_name}</dd></div><div><dt>UISP account</dt><dd>{data.subscriber.uisp_link_confirmed?'Linked':'Awaiting WISP link'}</dd></div></dl></section>
       <section className="client-panel"><h2>Live traffic</h2><p>Current traffic from your PPPoE session · refreshes every 2 seconds</p>{live?<dl><div><dt>Download now</dt><dd>{rate(live.download_bps)}</dd></div><div><dt>Upload now</dt><dd>{rate(live.upload_bps)}</dd></div><div><dt>Connected for</dt><dd>{live.uptime}</dd></div><div><dt>Data this session</dt><dd>{(usage/1e9).toFixed(2)} GB</dd></div></dl>:<div className="empty">No active PPPoE session.</div>}</section>
       <section className="client-panel speed-card"><h2>Speed test to WISP core</h2><p>This measures your connection to the WISP core, not a public internet server. Pause streaming, downloads and updates, disconnect unused devices, and use Ethernet when possible. On Wi-Fi, stay close to the router. The test measures latency, jitter, download and upload, and saves device diagnostics for WISP support.</p>{!data.speed_test.eligible&&<div className="speed-warning"><b>Test unavailable on this connection</b><span>{data.speed_test.reason} Your current address is {data.speed_test.source_ip}; the active PPPoE address is {data.speed_test.required_ip}.</span></div>}<button className="primary" onClick={testSpeed} disabled={running||!data.speed_test.eligible}>{running?'Testing latency, download and upload…':'Start speed test'}</button>{result&&<div className="speed-result"><strong>{result.download_mbps} Mbps down</strong> · <strong>{result.upload_mbps} Mbps up</strong><span> · {result.latency_ms} ms latency · {result.jitter_ms} ms jitter</span></div>}</section>
+      <Invoices/>
       <section className="client-panel"><h2>Connection history</h2><div className="history-list">{data.sessions.map((s:any)=><div key={s.id}><b>{s.started_at?.replace('T',' ').slice(0,16)??'Pending'}</b><span>{s.stopped_at?'Ended':'Online'} · {((s.input_bytes+s.output_bytes)/1e6).toFixed(1)} MB</span></div>)}</div></section>
     </main><footer>Powered by Net2Net Local RADIUS Manager</footer>
   </div>

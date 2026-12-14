@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 root = Path("/data")
-target = root / ("before-android-" + datetime.now(UTC).strftime("%Y%m%d-%H%M%S"))
+target = root / ("before-update-" + datetime.now(UTC).strftime("%Y%m%d-%H%M%S-%f"))
 target.mkdir(exist_ok=False)
 with sqlite3.connect("file:/data/net2net.db?mode=ro", uri=True) as source:
     with sqlite3.connect(target / "net2net.db") as destination:
@@ -27,6 +27,7 @@ with sqlite3.connect("file:/data/net2net.db?mode=ro", uri=True) as source:
                 f'SELECT * FROM "{table}" ORDER BY rowid'
             ).fetchall()
             manifest[table] = {
+                "columns": [row[1] for row in destination.execute(f'PRAGMA table_info("{table}")')],
                 "count": len(rows),
                 "sha256": hashlib.sha256(
                     json.dumps(rows, default=str).encode()

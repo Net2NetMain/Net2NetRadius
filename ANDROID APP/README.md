@@ -3,7 +3,23 @@
 Native Android application for the Net2NetRadius appliance. Uses Android views and
 controls, not a WebView. Supports Android 8.0 and later. The theme follows the phone.
 
-## Version 1.1.0
+## Version 1.2.0
+
+Requires Docker/API 1.2.0 for billing features. Customers have a native Invoices
+screen with issued invoice details and PDF saving through Android’s document
+picker. Admins can view invoices from subscriber details, search and confirm a
+CRM customer link, and mark or restore a system-only suspension. The system marker
+never changes PPPoE status or disconnects a session; network controls remain
+separate. API keys remain encrypted on the server, outside the APK. Invoice
+metadata is cached with the app’s existing encrypted account storage; PDF saving
+requires a live server connection.
+
+Validation: release lint and Android unit tests passed. Native disposable tests
+cover invoice details/PDF actions, verified customer linking and system suspension
+while PPPoE remains active. Server tests reject foreign customer invoices/PDFs and
+assert that metadata-only changes never call RADIUS policy or reconnect methods.
+
+## Previous version 1.1.0
 
 Updated for Docker/API 1.1.1. Super Admins can tap a WISP administrator in
 Settings to edit their name and username, set a new password, disable/enable

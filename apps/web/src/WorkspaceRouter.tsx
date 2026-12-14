@@ -5,11 +5,13 @@ import CrudModal from './CrudModal'
 import SubscriberPage from './SubscriberPage'
 import LiveSessionsPage from './LiveSessionsPage'
 import WispAdministrators from './WispAdministrators'
+import UispLinks from './UispLinks'
 
 export default function WorkspacePage(props:{page:Page;query:string;identity?:{role:string}}){
   if(props.page==='Subscribers')return <SubscriberPage query={props.query}/>
   if(props.page==='Live sessions')return <LiveSessionsPage query={props.query}/>
   if(props.page==='IP pools'||props.page==='Routers & sites')return <InfrastructurePage {...props}/>
+  if(props.page==='UISP links')return <UispLinks query={props.query}/>
   if(props.page==='Settings')return <BrandingSettings identity={props.identity}/>
   return <BaseWorkspacePage {...props}/>
 }
@@ -47,7 +49,7 @@ function BrandingSettings({identity}:{identity?:{role:string}}){
   async function save(e:FormEvent<HTMLFormElement>){e.preventDefault();const body=Object.fromEntries(new FormData(e.currentTarget));const r=await fetch('/api/branding',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});setBranding(await r.json());setNotice('Branding saved')}
   async function logo(file?:File){if(!file)return;const r=await fetch('/api/branding/logo',{method:'PUT',headers:{'Content-Type':file.type},body:file});if(r.ok){setBranding({...branding,has_logo:true});setNotice('Logo uploaded')}else setNotice((await r.json()).detail)}
   async function testUisp(){const response=await fetch('/api/uisp/status');const data=await response.json();setUisp(data)}
-  async function savePlatform(e:FormEvent<HTMLFormElement>){e.preventDefault();setConfigBusy(true);const raw=Object.fromEntries(new FormData(e.currentTarget)) as Record<string,string>;const body:any={uisp_base_url:raw.uisp_base_url};if(raw.uisp_api_token)body.uisp_api_token=raw.uisp_api_token;if(raw.radius_shared_secret)body.radius_shared_secret=raw.radius_shared_secret;if(raw.app_secret)body.app_secret=raw.app_secret;try{const response=await fetch('/api/system/configuration',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});const data=await response.json();if(!response.ok)throw new Error(data.detail??'Could not save platform settings');e.currentTarget.reset();setNotice(data.message);loadPlatform()}catch(error:any){setNotice(error.message??'Could not save platform settings')}finally{setConfigBusy(false)}}
+  async function savePlatform(e:FormEvent<HTMLFormElement>){e.preventDefault();const form=e.currentTarget;setConfigBusy(true);const raw=Object.fromEntries(new FormData(e.currentTarget)) as Record<string,string>;const body:any={uisp_base_url:raw.uisp_base_url};if(raw.uisp_api_token)body.uisp_api_token=raw.uisp_api_token;if(raw.radius_shared_secret)body.radius_shared_secret=raw.radius_shared_secret;if(raw.app_secret)body.app_secret=raw.app_secret;try{const response=await fetch('/api/system/configuration',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});const data=await response.json();if(!response.ok)throw new Error(data.detail??'Could not save platform settings');form.reset();setNotice(data.message);loadPlatform()}catch(error:any){setNotice(error.message??'Could not save platform settings')}finally{setConfigBusy(false)}}
   async function backup(){setBackupBusy(true);setBackupMessage('');try{const response=await fetch('/api/system/backups',{method:'POST'});const data=await response.json();if(!response.ok)throw new Error(data.detail??'Backup could not be created');setBackupMessage(`Backup created: ${data.filename}. Your download will start now.`);window.location.assign(`/api/system/backups/${encodeURIComponent(data.filename)}`);loadSystem()}catch(error:any){setBackupMessage(error.message??'Backup could not be created')}finally{setBackupBusy(false)}}
   async function restore(){if(!restoreFile||restoreConfirm!=='RESTORE')return;setRestoreBusy(true);setRestoreMessage('');try{const response=await fetch('/api/system/restore',{method:'POST',headers:{'Content-Type':'application/octet-stream','X-Net2Net-Restore-Confirm':'RESTORE'},body:await restoreFile.arrayBuffer()});const data=await response.json();if(!response.ok)throw new Error(data.detail??'Restore could not be completed');setRestoreMessage(`${data.message} A safety backup was created: ${data.safety_backup}.`);setRestoreFile(null);setRestoreConfirm('');loadSystem()}catch(error:any){setRestoreMessage(error.message??'Restore could not be completed')}finally{setRestoreBusy(false)}}
 

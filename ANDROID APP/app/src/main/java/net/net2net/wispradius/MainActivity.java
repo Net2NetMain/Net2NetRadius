@@ -415,7 +415,7 @@ public class MainActivity extends Activity {
               "Speed tests",
               "Settings"
             }
-            : new String[] {"Overview", "Usage", "History"};
+            : new String[] {"Overview", "Usage", "Invoices", "History"};
     for (String name : sections) {
       Button destination =
           button(
@@ -594,11 +594,15 @@ public class MainActivity extends Activity {
           try {
             update.put("branding", api.object("/api/branding"));
             if (!isAdmin) {
-              update.put("portal", api.object("/api/client/portal"));
-              try {
-                update.put("usage", api.object("/api/mobile/usage"));
-              } catch (Api.Failure e) {
-                if (e.status != 404) throw e;
+              if (requested.equals("Invoices"))
+                update.put("invoices", api.object("/api/client/invoices"));
+              else {
+                update.put("portal", api.object("/api/client/portal"));
+                try {
+                  update.put("usage", api.object("/api/mobile/usage"));
+                } catch (Api.Failure e) {
+                  if (e.status != 404) throw e;
+                }
               }
             } else {
               update.put(
@@ -730,6 +734,10 @@ public class MainActivity extends Activity {
   }
 
   private void customerScreen() {
+    if (section.equals("Invoices")) {
+      invoiceRows(card("Invoices"), object("invoices"), "/api/client/invoices");
+      return;
+    }
     JSONObject portal = object("portal"),
         subscriber = portal.optJSONObject("subscriber"),
         pack = portal.optJSONObject("package"),
@@ -745,6 +753,13 @@ public class MainActivity extends Activity {
           text(live == null ? "Offline / live status unavailable" : "● Connected", 18, accent));
       metric(summary, "PPPoE account", subscriber.optString("username"));
       summary.addView(text("IP address: " + subscriber.optString("framed_ip_address"), 15, muted));
+      if (subscriber.optBoolean("system_suspended"))
+        summary.addView(
+            text(
+                "Account marked suspended in Net2Net. PPPoE is managed separately; your invoices"
+                    + " remain available.",
+                14,
+                muted));
       if (pack != null) {
         metric(summary, "Package", pack.optString("name"));
         summary.addView(
@@ -1194,6 +1209,47 @@ public class MainActivity extends Activity {
     if (current.equals("Subscribers")) {
       box.addView(
           button(
+              "Invoices",
+              () ->
+                  execute(
+                      () -> api.object("/api/subscribers/" + row.optInt("id") + "/invoices"),
+                      value ->
+                          invoiceDialog(
+                              (JSONObject) value,
+                              "/api/subscribers/" + row.optInt("id") + "/invoices"))));
+      box.addView(button("Link CRM customer", () -> findCrmCustomer(row)));
+      if (!row.isNull("uisp_client_id") && !row.optString("uisp_client_id").isEmpty())
+        box.addView(
+            button(
+                "Remove CRM link",
+                () ->
+                    confirm(
+                        "Remove CRM link?",
+                        "Invoice access will stop. PPPoE will remain unchanged.",
+                        null,
+                        () ->
+                            mutate(
+                                "PUT",
+                                path + "/" + row.optInt("id") + "/uisp-link",
+                                json("client_id", JSONObject.NULL)))));
+      boolean hold = row.optBoolean("system_suspended");
+      box.addView(
+          button(
+              hold ? "Restore in system" : "Suspend in system",
+              () ->
+                  confirm(
+                      hold ? "Restore in system?" : "Suspend in system?",
+                      "This changes only the Net2Net system marker. PPPoE status, speed and active"
+                          + " sessions remain unchanged.",
+                      null,
+                      () ->
+                          mutate(
+                              "PATCH",
+                              path + "/" + row.optInt("id") + "/system-suspension",
+                              json("suspended", !hold)))));
+      box.addView(text("PPPoE controls below affect the network connection.", 14, muted));
+      box.addView(
+          button(
               "Reconnect",
               () ->
                   confirm(
@@ -1408,12 +1464,15 @@ public class MainActivity extends Activity {
           case "PlatformConfiguration" -> "/api/system/configuration";
           default -> pathForSection(type);
         };
-    if (type.equals("Admins") && existing != null) {
+    if ((type.equals("Admins") || type.equals("Subscribers")) && existing != null) {
       JSONObject editable = new JSONObject();
       JSONObject properties = definition.optJSONObject("properties");
       for (Iterator<String> keys = properties.keys(); keys.hasNext(); ) {
         String key = keys.next();
-        if (!key.equals("enabled")) put(editable, key, properties.opt(key));
+        if (!(type.equals("Admins") && key.equals("enabled"))
+            && !(type.equals("Subscribers")
+                && (key.equals("uisp_client_id") || key.equals("uisp_link_confirmed"))))
+          put(editable, key, properties.opt(key));
       }
       definition = json("properties", editable);
     }
@@ -1684,6 +1743,235 @@ public class MainActivity extends Activity {
     backups.addView(button("Restore database backup", () -> chooseFile(103, "*/*")));
     LinearLayout imports = card("MikroTik User Manager import");
     imports.addView(button("Choose RouterOS export", () -> chooseFile(104, "*/*")));
+  }
+
+  private String money(JSONObject invoice, String field) {
+    return invoice.optString("currency")
+        + " "
+        + String.format(Locale.ENGLISH, "%.2f", invoice.optDouble(field, 0));
+  }
+
+  private void invoiceRows(LinearLayout box, JSONObject billing, String endpoint) {
+    if (!billing.optBoolean("linked")) {
+      box.addView(
+          text(
+              billing.optString(
+                  "message",
+                  "Your WISP must confirm your CRM customer link before invoices can be shown."),
+              15,
+              muted));
+      return;
+    }
+    JSONObject customer = billing.optJSONObject("customer");
+    if (customer != null) box.addView(text(customer.optString("name"), 18, ink));
+    box.addView(
+        text(
+            billing.optString("currency")
+                + " "
+                + String.format(Locale.ENGLISH, "%.2f", billing.optDouble("outstanding", 0))
+                + " outstanding",
+            15,
+            muted));
+    JSONArray rows = billing.optJSONArray("invoices");
+    if (rows == null || rows.length() == 0) {
+      box.addView(text("No issued invoices for this account yet.", 15, muted));
+      return;
+    }
+    for (int i = 0; i < rows.length(); i++) {
+      JSONObject invoice = rows.optJSONObject(i);
+      box.addView(
+          button(
+              invoice.optString("number")
+                  + " · "
+                  + invoice.optString("status")
+                  + " · "
+                  + money(invoice, "amount_due")
+                  + " due",
+              () -> {
+                if (editor != null) editor.dismiss();
+                invoiceDetails(invoice, endpoint);
+              }));
+    }
+  }
+
+  private void invoiceDialog(JSONObject billing, String endpoint) {
+    LinearLayout box = column();
+    box.setPadding(dp(20), dp(10), dp(20), dp(12));
+    invoiceRows(box, billing, endpoint);
+    ScrollView scroll = new ScrollView(this);
+    scroll.addView(box);
+    AlertDialog dialog =
+        new AlertDialog.Builder(this)
+            .setTitle("Invoices")
+            .setView(scroll)
+            .setNegativeButton("Close", null)
+            .create();
+    editor = dialog;
+    dialog.setOnDismissListener(
+        d -> {
+          if (editor == dialog) editor = null;
+        });
+    dialog.show();
+    polishDialog(dialog);
+  }
+
+  private void invoiceDetails(JSONObject invoice, String endpoint) {
+    LinearLayout box = column();
+    box.setPadding(dp(20), dp(10), dp(20), dp(12));
+    box.addView(text(invoice.optString("status"), 18, ink));
+    box.addView(text("Total: " + money(invoice, "total"), 16, ink));
+    box.addView(text("Amount due: " + money(invoice, "amount_due"), 16, ink));
+    box.addView(
+        text(
+            "Issued: "
+                + shortTime(invoice.optString("issued_at"))
+                + "\nDue: "
+                + shortTime(invoice.optString("due_at")),
+            14,
+            muted));
+    AlertDialog dialog =
+        new AlertDialog.Builder(this)
+            .setTitle(invoice.optString("number"))
+            .setView(box)
+            .setNegativeButton("Close", null)
+            .create();
+    box.addView(
+        button(
+            "Save invoice PDF",
+            () -> {
+              if (busy) {
+                toast("Please wait for the current request");
+                return;
+              }
+              dialog.dismiss();
+              downloadInvoice(
+                  endpoint + "/" + invoice.optInt("id") + "/pdf", invoice.optString("number"));
+            }));
+    editor = dialog;
+    dialog.setOnDismissListener(
+        d -> {
+          if (editor == dialog) editor = null;
+        });
+    dialog.show();
+    polishDialog(dialog);
+  }
+
+  private void downloadInvoice(String path, String number) {
+    if (offline) {
+      toast("Connect to the server to download an invoice");
+      return;
+    }
+    execute(
+        () -> {
+          api.object("/api/auth/me");
+          return api.raw("GET", path, null, "", false);
+        },
+        value -> {
+          download = (byte[]) value;
+          downloadName = "Invoice-" + number.replaceAll("[^A-Za-z0-9_-]", "_") + ".pdf";
+          Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+          intent.addCategory(Intent.CATEGORY_OPENABLE);
+          intent.setType("application/pdf");
+          intent.putExtra(Intent.EXTRA_TITLE, downloadName);
+          startActivityForResult(intent, 101);
+        });
+  }
+
+  private void findCrmCustomer(JSONObject subscriber) {
+    LinearLayout box = column();
+    box.setPadding(dp(20), dp(10), dp(20), dp(12));
+    box.addView(
+        text(
+            "Confirm the billing customer whose invoices this PPPoE login may view. Linking leaves"
+                + " PPPoE unchanged.",
+            14,
+            muted));
+    EditText search =
+        input(
+            box,
+            "Customer name or CRM ID",
+            subscriber.isNull("uisp_client_id") ? "" : subscriber.optString("uisp_client_id"),
+            false);
+    AlertDialog dialog =
+        new AlertDialog.Builder(this)
+            .setTitle("Link CRM customer")
+            .setView(box)
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Find", null)
+            .create();
+    editor = dialog;
+    dialog.setOnDismissListener(
+        d -> {
+          if (editor == dialog) editor = null;
+        });
+    dialog.setOnShowListener(
+        d ->
+            dialog
+                .getButton(-1)
+                .setOnClickListener(
+                    v -> {
+                      if (busy) {
+                        toast("Please wait for the current request");
+                        return;
+                      }
+                      String query = search.getText().toString().trim();
+                      dialog.dismiss();
+                      execute(
+                          () -> api.call("GET", "/api/uisp/clients?q=" + Uri.encode(query), null),
+                          value -> {
+                            JSONArray customers = (JSONArray) value;
+                            LinearLayout choices = column();
+                            choices.setPadding(dp(20), dp(10), dp(20), dp(12));
+                            ScrollView scroll = new ScrollView(this);
+                            scroll.addView(choices);
+                            AlertDialog picker =
+                                new AlertDialog.Builder(this)
+                                    .setTitle("Choose billing customer")
+                                    .setView(scroll)
+                                    .setNegativeButton("Cancel", null)
+                                    .create();
+                            if (customers.length() == 0)
+                              choices.addView(
+                                  text(
+                                      "No matching CRM customers. Try another name or ID.",
+                                      15,
+                                      muted));
+                            for (int i = 0; i < customers.length(); i++) {
+                              JSONObject customer = customers.optJSONObject(i);
+                              choices.addView(
+                                  button(
+                                      customer.optString("name") + " · #" + customer.optInt("id"),
+                                      () -> {
+                                        picker.dismiss();
+                                        confirm(
+                                            "Confirm CRM link?",
+                                            subscriber.optString("username")
+                                                + " will see invoices for "
+                                                + customer.optString("name")
+                                                + " (CRM #"
+                                                + customer.optInt("id")
+                                                + "). PPPoE will remain unchanged.",
+                                            null,
+                                            () ->
+                                                mutate(
+                                                    "PUT",
+                                                    "/api/subscribers/"
+                                                        + subscriber.optInt("id")
+                                                        + "/uisp-link",
+                                                    json("client_id", customer.optInt("id"))));
+                                      }));
+                            }
+                            editor = picker;
+                            picker.setOnDismissListener(
+                                x -> {
+                                  if (editor == picker) editor = null;
+                                });
+                            picker.show();
+                            polishDialog(picker);
+                          });
+                    }));
+    dialog.show();
+    polishDialog(dialog);
   }
 
   private void administratorDetails(JSONObject user) {

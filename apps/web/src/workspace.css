@@ -16,3 +16,5 @@ table{width:100%;border-collapse:collapse;min-width:690px}th{text-align:left;pad
 @media(prefers-color-scheme:dark){.workspace-page .heading p,.workspace-page .heading span,.table-title span,.live-strip,.form-card p{color:#b9d0d8!important}.table-title b,.workspace-page h1,.workspace-page h2,td{color:#f0f8fa!important}th{color:#c9e0e6!important;background:#1a353f!important}.table-card,.form-card{border-color:#42606b!important}.empty{color:#c4d8de!important}}
 
 .wisp-administrators .row-actions{flex-wrap:wrap}.wisp-administrators .admin-list{display:grid;gap:14px;margin-top:22px}.wisp-administrators .admin-list article{border:1px solid #78909c55;border-radius:12px;padding:14px}.wisp-administrators .admin-list p{margin:0 0 12px;overflow-wrap:anywhere}
+
+.invoice-list{display:grid;gap:12px;margin-top:18px}.invoice-list details{border:1px solid #78909c55;border-radius:12px;padding:16px}.invoice-list summary{cursor:pointer;line-height:1.7}.invoice-list a{display:inline-block;text-decoration:none}.form-card select{max-width:100%}

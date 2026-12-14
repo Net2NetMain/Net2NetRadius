@@ -228,7 +228,7 @@ public class DeviceSmokeTest extends Instrumentation {
     await("Updated ");
     String[] screens =
         who.optString("role").equals("client")
-            ? new String[] {"Usage", "History", "Overview"}
+            ? new String[] {"Usage", "Invoices", "History", "Overview"}
             : new String[] {
               "Subscribers",
               "Packages",
@@ -311,6 +311,26 @@ public class DeviceSmokeTest extends Instrumentation {
         Thread.sleep(200);
       if (speed.get(activity) == null)
         throw new AssertionError("Native speed test did not save a result");
+      click("Invoices");
+      await("TEST-2026-001");
+      ready();
+      runOnMainSync(
+          () -> {
+            for (View view : all(activity.getWindow().getDecorView()))
+              if (view instanceof Button
+                  && ((Button) view).getText().toString().startsWith("TEST-2026-001")) {
+                view.performClick();
+                return;
+              }
+            throw new AssertionError("Missing invoice row");
+          });
+      AlertDialog invoiceDetails = dialog();
+      boolean pdfButton = false;
+      for (View view : all(invoiceDetails.getWindow().getDecorView()))
+        if (view instanceof Button
+            && ((Button) view).getText().toString().equals("Save invoice PDF")) pdfButton = true;
+      if (!pdfButton) throw new AssertionError("Invoice PDF action missing");
+      runOnMainSync(() -> invoiceDetails.dismiss());
       click("Usage");
       await("Recorded usage");
       click("History");
@@ -358,6 +378,27 @@ public class DeviceSmokeTest extends Instrumentation {
               throw new AssertionError("Search must survive returning from details");
           });
       openRecord("phone-created");
+      click("Suspend in system");
+      confirm();
+      await("System suspended: true");
+      await("Status: active");
+      click("Restore in system");
+      confirm();
+      await("System suspended: false");
+      click("Link CRM customer");
+      fillDialog("Fixture");
+      confirm();
+      // Wait for the asynchronous CRM search dialog.
+      long untilCustomer = System.currentTimeMillis() + 30000;
+      while (dialog() == null && System.currentTimeMillis() < untilCustomer) Thread.sleep(100);
+      clickDialog("Fixture Customer · #135");
+      confirm();
+      await("UISP client id: 135");
+      click("Invoices");
+      ready();
+      AlertDialog adminInvoices = dialog();
+      if (adminInvoices == null) throw new AssertionError("Administrator invoice list missing");
+      runOnMainSync(() -> adminInvoices.dismiss());
       click("Disable");
       confirm();
       await("Status: disabled");

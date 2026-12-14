@@ -23,11 +23,22 @@ def run():
         from app.database import engine
         from app.models import Subscriber, Router, AccountingSession, SpeedTest
         from app.accounting import UsageDelta
-        from app import main
+        from app import main, billing
         from app.security import encrypt_secret
         from sqlmodel import Session
         import uvicorn
 
+        def crm_fixture(path, parameters=None, pdf=False):
+            client = {"id": 135, "firstName": "Fixture", "lastName": "Customer", "currencyCode": "ZAR", "accountOutstanding": 25}
+            invoice = {"id": 7001, "clientId": 135, "number": "TEST-2026-001", "status": 1, "currencyCode": "ZAR", "total": 100, "amountToPay": 25, "createdDate": "2026-12-01T00:00:00Z", "dueDate": "2026-12-31T00:00:00Z"}
+            if path == "/clients": return [client]
+            if path == "/clients/135": return client
+            if path == "/invoices": return [invoice]
+            if path == "/invoices/7001": return invoice
+            if path == "/invoices/7001/pdf": return b"%PDF-1.4\nFixture invoice\n%%EOF"
+            raise ValueError("Unexpected fixture CRM request")
+        billing.crm_get = crm_fixture
+        main.verified_client = billing.verified_client
         main.sync_freeradius = lambda: None
         main.disconnect_subscriber = lambda *args: False
         main.live_pppoe_traffic = lambda router: [
@@ -48,6 +59,8 @@ def run():
                 Subscriber(
                     username="phone-customer",
                     display_name="Phone test customer",
+                    uisp_client_id="135",
+                    uisp_link_confirmed=True,
                     package_id=1,
                     framed_ip_address="10.250.0.10",
                     ip_kind="private",

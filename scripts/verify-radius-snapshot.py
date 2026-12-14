@@ -14,8 +14,13 @@ with sqlite3.connect("file:/data/net2net.db?mode=ro", uri=True) as database:
         if table == "secret.key":
             actual = hashlib.sha256(Path("/data/secret.key").read_bytes()).hexdigest()
         else:
+            columns = record.get("columns")
+            if not columns and (manifest_path.parent / "net2net.db").exists():
+                with sqlite3.connect(f"file:{manifest_path.parent / 'net2net.db'}?mode=ro", uri=True) as original:
+                    columns = [row[1] for row in original.execute(f'PRAGMA table_info("{table}")')]
+            fields = ", ".join('"' + column.replace('"', '""') + '"' for column in columns) if columns else "*"
             rows = database.execute(
-                f'SELECT * FROM "{table}" ORDER BY rowid'
+                f'SELECT {fields} FROM "{table}" ORDER BY rowid'
             ).fetchall()
             actual = hashlib.sha256(json.dumps(rows, default=str).encode()).hexdigest()
             assert len(rows) == record["count"], f"{table}: record count changed"

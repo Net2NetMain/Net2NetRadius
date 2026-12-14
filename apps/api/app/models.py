@@ -113,6 +113,8 @@ class SubscriberBase(SQLModel):
     status: Status = Status.ACTIVE
     uisp_client_id: str | None = Field(default=None, index=True)
     uisp_link_confirmed: bool = False
+    # Administrative suspension only; PPPoE policy continues to use status.
+    system_suspended: bool = False
 
 
 class Subscriber(SubscriberBase, table=True):
